@@ -1,0 +1,10 @@
+{
+  "server_url": "http://pigion:8787",
+  "api_key": "same-long-random-value-as-PIGION_API_KEY",
+  "whisper_model": "base.en",
+  "language": null,
+  "silence_seconds": 1.3,
+  "silence_threshold": 0.015,
+  "max_record_seconds": 30.0
+}
+

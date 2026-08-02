@@ -1,0 +1,23 @@
+[Unit]
+Description=Pigion voice-first todo server
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pigion
+Group=pigion
+WorkingDirectory=/opt/pigion
+EnvironmentFile=/etc/pigion.env
+ExecStart=/opt/pigion/.venv/bin/pigion-server
+Restart=on-failure
+RestartSec=5
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pigion
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+
