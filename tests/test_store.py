@@ -109,6 +109,20 @@ def test_merge_replaces_sources_with_one_task_and_queues_calendar_deletes(tmp_pa
     assert actions == {first.id: "delete", second.id: "delete", merged.id: "upsert"}
 
 
+def test_all_day_merge_does_not_invent_a_duration_estimate(tmp_path):
+    store = Store(tmp_path / "todos.db")
+    store.initialize()
+    first = store.create_todo(TodoCreate(title="Packing"))
+    second = store.create_todo(TodoCreate(title="Travel documents"))
+    day = datetime.now(UTC) + timedelta(days=5)
+
+    merged = store.merge_todos([first.id, second.id], day, all_day=True)
+
+    assert merged.all_day is True
+    assert merged.estimated_minutes is None
+    assert merged.end_at is None
+
+
 def test_initialize_migrates_existing_database_without_losing_todos(tmp_path):
     path = tmp_path / "old.db"
     connection = sqlite3.connect(path)

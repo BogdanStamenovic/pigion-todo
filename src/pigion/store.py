@@ -274,8 +274,11 @@ class Store:
         todos = [self.get_todo(todo_id) for todo_id in unique_ids]
         if any(todo.status != TodoStatus.pending for todo in todos):
             raise ValueError("only pending todos can be merged")
-        merged_estimate = estimated_minutes or sum(
-            todo.estimated_minutes or self.default_duration_minutes for todo in todos
+        merged_estimate = (
+            None
+            if all_day
+            else estimated_minutes
+            or sum(todo.estimated_minutes or self.default_duration_minutes for todo in todos)
         )
         resolved_end = self._resolved_end(due_at, end_at, all_day, merged_estimate)
         if not allow_overlap:
