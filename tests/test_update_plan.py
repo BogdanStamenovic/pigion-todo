@@ -39,6 +39,8 @@ def test_builds_declarative_plan_from_commit_messages(tmp_path):
 !!!BEGIN UPDATE AUTO CHANGER!!!
 SUMMARY: Add persistent calendar events
 AUTO: python-environment
+ADDENV: PIGION_GOOGLE_CALENDAR_ID = $input
+ADDENV: PIGION_GOOGLE_CALENDAR_SYNC_SECONDS = 60
 REPROCESS: google-calendar --from=current-date --status=all
 USER: Update the iPhone Shortcut.
 !!!END UPDATE AUTO CHANGER!!!""",
@@ -52,6 +54,10 @@ USER: Update the iPhone Shortcut.
     assert plan["summaries"] == ["Add persistent calendar events"]
     assert plan["user_actions"] == ["Update the iPhone Shortcut."]
     assert plan["reprocess"] == ["google-calendar --from=current-date --status=all"]
+    assert plan["add_env"] == [
+        "PIGION_GOOGLE_CALENDAR_ID=$input",
+        "PIGION_GOOGLE_CALENDAR_SYNC_SECONDS=60",
+    ]
     assert plan["marked_commits"] == [new_revision]
 
 
@@ -92,4 +98,24 @@ REPROCESS: google-calendar --from=current-date --execute=anything
     )
 
     with pytest.raises(update_plan.UpdatePlanError, match="invalid REPROCESS subflags"):
+        update_plan.build_plan(tmp_path, old_revision, new_revision)
+
+
+def test_rejects_unsafe_addenv_key(tmp_path):
+    git(tmp_path, "init")
+    git(tmp_path, "config", "user.name", "Test")
+    git(tmp_path, "config", "user.email", "test@example.com")
+    old_revision = commit(tmp_path, "Initial", "one", "one")
+    new_revision = commit(
+        tmp_path,
+        """Unsafe environment update
+
+!!!BEGIN UPDATE AUTO CHANGER!!!
+ADDENV: LD_PRELOAD = /tmp/injected.so
+!!!END UPDATE AUTO CHANGER!!!""",
+        "two",
+        "two",
+    )
+
+    with pytest.raises(update_plan.UpdatePlanError, match="invalid ADDENV key"):
         update_plan.build_plan(tmp_path, old_revision, new_revision)

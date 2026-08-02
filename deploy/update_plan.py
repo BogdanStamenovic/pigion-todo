@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 import shlex
 import subprocess
 from pathlib import Path
@@ -11,6 +12,7 @@ BEGIN = "!!!BEGIN UPDATE AUTO CHANGER!!!"
 END = "!!!END UPDATE AUTO CHANGER!!!"
 ALLOWED_MODULES = {"application", "python-environment", "systemd"}
 ALLOWED_REPROCESS = {"google-calendar"}
+ALLOWED_ENV_KEYS = re.compile(r"^(?:PIGION_[A-Z0-9_]+|GEMINI_API_KEY)$")
 
 
 class UpdatePlanError(ValueError):
@@ -51,6 +53,7 @@ def build_plan(repository: Path, old_revision: str, new_revision: str) -> dict[s
     user_actions: list[str] = []
     summaries: list[str] = []
     reprocess: list[str] = []
+    add_env: list[str] = []
     marked_commits: list[str] = []
 
     for commit, message in _commit_messages(repository, old_revision, new_revision):
@@ -112,6 +115,19 @@ def build_plan(repository: Path, old_revision: str, new_revision: str) -> dict[s
                     canonical = f"{tokens[0]} {next(iter(from_flags))} {next(iter(status_flags))}"
                     if canonical not in reprocess:
                         reprocess.append(canonical)
+                elif key == "ADDENV":
+                    env_key, equals, env_value = value.partition("=")
+                    env_key = env_key.strip()
+                    env_value = env_value.strip()
+                    if not equals or not ALLOWED_ENV_KEYS.fullmatch(env_key):
+                        raise UpdatePlanError(f"commit {commit[:12]} has an invalid ADDENV key")
+                    if not env_value or any(character.isspace() for character in env_value):
+                        raise UpdatePlanError(f"commit {commit[:12]} has an invalid ADDENV value")
+                    declaration = f"{env_key}={env_value}"
+                    add_env = [
+                        existing for existing in add_env if not existing.startswith(f"{env_key}=")
+                    ]
+                    add_env.append(declaration)
                 else:
                     raise UpdatePlanError(f"commit {commit[:12]} has unknown update key: {key}")
         if found_block:
@@ -124,6 +140,7 @@ def build_plan(repository: Path, old_revision: str, new_revision: str) -> dict[s
         "user_actions": user_actions,
         "summaries": summaries,
         "reprocess": reprocess,
+        "add_env": add_env,
         "marked_commits": marked_commits,
     }
 
@@ -134,7 +151,8 @@ def main() -> None:
     parser.add_argument("old_revision")
     parser.add_argument("new_revision")
     parser.add_argument(
-        "--field", choices=("automatic_modules", "user_actions", "summaries", "reprocess")
+        "--field",
+        choices=("automatic_modules", "user_actions", "summaries", "reprocess", "add_env"),
     )
     args = parser.parse_args()
 

@@ -58,6 +58,8 @@ The updater fetches and fast-forwards to the configured upstream branch, backs u
 
 Use `--target COMMIT_OR_TAG` to stop at a specific forward revision. Use `--replay-commit COMMIT_OR_TAG` to keep the currently installed revision and re-run only that commit's declared `REPROCESS:` jobs. Reprocessing supports whitelisted subflags such as `google-calendar --from=current-date --status=all`; see the update-format document for the complete contract.
 
+Update blocks can also declare `ADDENV: KEY = $input` or `ADDENV: KEY = default`. Before stopping the service, the updater interactively confirms each declared entry and atomically updates `/etc/pigion.env`; existing values are kept when the operator presses Enter. Sensitive inputs are not echoed.
+
 The service stores data in `/var/lib/pigion/pigion.db`. Back up that file while the service is stopped, or use SQLite's backup command.
 
 ### Tailscale access

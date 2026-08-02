@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+original_arguments=("$@")
+if [[ -n ${PIGION_BOOTSTRAP_SCRIPT:-} ]]; then
+  rm -f "${PIGION_BOOTSTRAP_SCRIPT}"
+  unset PIGION_BOOTSTRAP_SCRIPT
+fi
+
 install_dir=/opt/pigion
 data_dir=/var/lib/pigion
 environment_file=/etc/pigion.env
@@ -72,6 +78,16 @@ else
   exit 1
 fi
 
+source_revision=$(run_git rev-parse HEAD)
+if [[ -z ${replay_commit} && ${source_revision} != "${target_revision}" \
+  && ${PIGION_UPDATE_REEXEC:-} != "${target_revision}" ]]; then
+  bootstrap_script=$(mktemp)
+  run_git show "${target_revision}:deploy/update-pigion.sh" > "${bootstrap_script}"
+  chmod 0700 "${bootstrap_script}"
+  PIGION_BOOTSTRAP_SCRIPT=${bootstrap_script} PIGION_UPDATE_REEXEC=${target_revision} \
+    exec bash "${bootstrap_script}" "${original_arguments[@]}"
+fi
+
 if [[ -n ${replay_commit} ]]; then
   replay_revision=$(run_git rev-parse "${replay_commit}^{commit}")
   plan_from=$(run_git rev-parse "${replay_revision}^")
@@ -92,7 +108,6 @@ if [[ -z ${replay_commit} ]] && \
   exit 1
 fi
 
-plan_script=${repository}/deploy/update_plan.py
 plan_directory=$(mktemp -d)
 service_stopped=false
 cleanup() {
@@ -105,6 +120,12 @@ cleanup() {
   exit "${exit_code}"
 }
 trap cleanup EXIT
+plan_script=${plan_directory}/update_plan.py
+if [[ -n ${replay_commit} ]]; then
+  cp "${repository}/deploy/update_plan.py" "${plan_script}"
+else
+  run_git show "${plan_to}:deploy/update_plan.py" > "${plan_script}"
+fi
 python3 "${plan_script}" "${repository}" "${plan_from}" "${plan_to}" \
   --field automatic_modules > "${plan_directory}/automatic"
 python3 "${plan_script}" "${repository}" "${plan_from}" "${plan_to}" \
@@ -113,15 +134,24 @@ python3 "${plan_script}" "${repository}" "${plan_from}" "${plan_to}" \
   --field user_actions > "${plan_directory}/user-actions"
 python3 "${plan_script}" "${repository}" "${plan_from}" "${plan_to}" \
   --field reprocess > "${plan_directory}/reprocess"
+python3 "${plan_script}" "${repository}" "${plan_from}" "${plan_to}" \
+  --field add_env > "${plan_directory}/add-env"
 mapfile -t automatic_modules < "${plan_directory}/automatic"
 mapfile -t summaries < "${plan_directory}/summaries"
 mapfile -t user_actions < "${plan_directory}/user-actions"
 mapfile -t reprocess_jobs < "${plan_directory}/reprocess"
+mapfile -t add_env_entries < "${plan_directory}/add-env"
 
 echo "Updating ${current_revision:0:12} -> ${target_revision:0:12}"
 echo "Automatic modules: ${automatic_modules[*]}"
 if [[ ${#reprocess_jobs[@]} -gt 0 ]]; then
   printf 'Reprocess: %s\n' "${reprocess_jobs[@]}"
+fi
+if [[ ${#add_env_entries[@]} -gt 0 ]]; then
+  echo "Environment entries to confirm:"
+  for declaration in "${add_env_entries[@]}"; do
+    echo "  - ${declaration%%=*}"
+  done
 fi
 for summary in "${summaries[@]}"; do
   echo "Update: ${summary}"
@@ -149,6 +179,46 @@ if [[ -f ${install_dir}/.env ]]; then
   cp -a "${install_dir}/.env" "${backup_dir}/installed.env"
   installed_dotenv=true
 fi
+
+env_script=${repository}/deploy/update_env.py
+for declaration in "${add_env_entries[@]}"; do
+  env_key=${declaration%%=*}
+  env_default=${declaration#*=}
+  current_value=''
+  has_current=false
+  if current_value=$(python3 "${env_script}" get "${environment_file}" "${env_key}"); then
+    has_current=true
+  fi
+
+  sensitive=false
+  if [[ ${env_key} =~ (KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL) ]]; then
+    sensitive=true
+  fi
+  if ${has_current}; then
+    if ${sensitive}; then
+      read -r -s -p "${env_key} is set. Enter a replacement or press Enter to keep it: " \
+        env_value </dev/tty
+      echo >/dev/tty
+    else
+      read -r -p "${env_key} [${current_value}]: " env_value </dev/tty
+    fi
+    env_value=${env_value:-${current_value}}
+  elif [[ ${env_default} == '$input' ]]; then
+    env_value=''
+    while [[ -z ${env_value} ]]; do
+      if ${sensitive}; then
+        read -r -s -p "Enter ${env_key}: " env_value </dev/tty
+        echo >/dev/tty
+      else
+        read -r -p "Enter ${env_key}: " env_value </dev/tty
+      fi
+    done
+  else
+    read -r -p "${env_key} [${env_default}]: " env_value </dev/tty
+    env_value=${env_value:-${env_default}}
+  fi
+  python3 "${env_script}" set "${environment_file}" "${env_key}" "${env_value}"
+done
 
 systemctl stop pigion.service
 service_stopped=true
