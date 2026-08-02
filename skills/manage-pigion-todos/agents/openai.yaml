@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pigion Todos"
+  short_description: "Manage your Pigion todo list from Codex"
+  default_prompt: "Use $manage-pigion-todos to add a task to my Pigion todo list."

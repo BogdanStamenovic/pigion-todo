@@ -93,6 +93,21 @@ Follow [iphone/SHORTCUT.md](iphone/SHORTCUT.md). The resulting Shortcut starts w
 
 Apple documents that Dictation is processed on-device for many languages, but availability varies by language and region. If strict offline transcription matters, enable an on-device-supported Dictation language and verify it in airplane mode before relying on it.
 
+## Codex skill
+
+The repository includes `manage-pigion-todos`, a Codex skill for managing the list directly from a Codex conversation. Link or copy `skills/manage-pigion-todos` into `~/.codex/skills/`, then restart Codex so it is discovered. It reuses `~/.config/pigion/config.json` from the desktop setup, or the `PIGION_SERVER_URL` and `PIGION_API_KEY` environment variables.
+
+Example prompts:
+
+```text
+Use $manage-pigion-todos to add “renew my passport” for next Friday.
+What are my urgent Pigion todos?
+Tell Pigion to complete the coffee task.
+Break down my passport todo into practical steps.
+```
+
+The skill sends the natural-language request to Pigion's Gemini endpoint. It does not expose the API key to the model or modify SQLite directly.
+
 ## API
 
 All `/api/v1/*` routes require the `X-Pigion-Key` header. `/health` is intentionally public and contains no todo data.
@@ -151,4 +166,3 @@ Never commit `.env`, `/etc/pigion.env`, desktop client config, API keys, or the 
 ## License
 
 MIT
-
