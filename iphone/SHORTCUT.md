@@ -4,6 +4,10 @@ This takes about three minutes. Building it in the Shortcuts app keeps the secre
 
 Before starting, connect the iPhone to the same Tailscale network as `pigion`. In **Settings → General → Keyboard**, enable Dictation. On supported languages, Apple Dictation runs on-device.
 
+## Persistent Google Calendar alerts
+
+The remote Pigion server mirrors timed todos directly through the Google Calendar API. The Shortcut does not need Calendar permission and does not remain active in the background. Install **Google Calendar** on the iPhone, sign in to the account that owns or can view the Pigion calendar, enable notifications, and make sure that calendar is visible. Server configuration is covered in the repository README.
+
 Create a shortcut named **Todo**, then add these actions in order:
 
 1. **Text** — enter a new UUID such as `iphone-550e8400-e29b-41d4-a716-446655440000`.
@@ -43,3 +47,4 @@ The shortcut sends:
 
 The fixed random session ID gives follow-up requests conversational context without sending any microphone audio off the iPhone. Change it if you want to clear that context.
 
+Timed pending todos are mirrored by the server. Completing, cancelling, deleting, clearing the time, or rescheduling a todo removes or replaces its deterministic Google event. The API retains an empty `calendar_events` response field for compatibility with Shortcuts built from the previous instructions.

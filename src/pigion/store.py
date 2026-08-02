@@ -2,7 +2,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from .models import Todo, TodoCreate, TodoStatus, TodoUpdate
@@ -56,6 +56,13 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_session
                     ON session_messages(session_id, id DESC);
+                CREATE TABLE IF NOT EXISTS calendar_sync_queue (
+                    todo_id INTEGER PRIMARY KEY,
+                    action TEXT NOT NULL CHECK(action IN ('upsert', 'delete')),
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -75,6 +82,7 @@ class Store:
             row = connection.execute(
                 "SELECT * FROM todos WHERE id = ?", (cursor.lastrowid,)
             ).fetchone()
+            self._enqueue_calendar_sync(connection, int(cursor.lastrowid), "upsert")
         return self._todo(row)
 
     def get_todo(self, todo_id: int) -> Todo:
@@ -124,13 +132,73 @@ class Store:
                 f"UPDATE todos SET {assignments} WHERE id = ?",  # noqa: S608 - keys are model fields
                 (*values.values(), todo_id),
             )
-        return self.get_todo(todo_id)
+            row = connection.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+            action = (
+                "upsert"
+                if row["due_at"] is not None and row["status"] == TodoStatus.pending
+                else "delete"
+            )
+            self._enqueue_calendar_sync(connection, todo_id, action)
+        return self._todo(row)
 
     def delete_todo(self, todo_id: int) -> Todo:
         todo = self.get_todo(todo_id)
         with self.connection() as connection:
             connection.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+            self._enqueue_calendar_sync(connection, todo_id, "delete")
         return todo
+
+    @staticmethod
+    def _enqueue_calendar_sync(connection: sqlite3.Connection, todo_id: int, action: str) -> None:
+        connection.execute(
+            """INSERT INTO calendar_sync_queue(todo_id, action, attempts, last_error, updated_at)
+               VALUES (?, ?, 0, NULL, ?)
+               ON CONFLICT(todo_id) DO UPDATE SET action = excluded.action,
+                   attempts = 0, last_error = NULL, updated_at = excluded.updated_at""",
+            (todo_id, action, datetime.now(UTC).isoformat()),
+        )
+
+    def calendar_sync_items(self, limit: int = 100) -> list[dict[str, object]]:
+        with self.connection() as connection:
+            rows = connection.execute(
+                """SELECT todo_id, action, attempts, last_error
+                   FROM calendar_sync_queue ORDER BY updated_at, todo_id LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def calendar_sync_succeeded(self, todo_id: int) -> None:
+        with self.connection() as connection:
+            connection.execute("DELETE FROM calendar_sync_queue WHERE todo_id = ?", (todo_id,))
+
+    def calendar_sync_failed(self, todo_id: int, error: str) -> None:
+        with self.connection() as connection:
+            connection.execute(
+                """UPDATE calendar_sync_queue SET attempts = attempts + 1,
+                   last_error = ?, updated_at = ? WHERE todo_id = ?""",
+                (error[:1000], datetime.now(UTC).isoformat(), todo_id),
+            )
+
+    def calendar_sync_pending_count(self) -> int:
+        with self.connection() as connection:
+            row = connection.execute("SELECT COUNT(*) AS count FROM calendar_sync_queue").fetchone()
+        return int(row["count"])
+
+    def reprocess_google_calendar(self, from_date: date | None, include_all_statuses: bool) -> int:
+        query = "SELECT id, status FROM todos WHERE due_at IS NOT NULL"
+        parameters: list[object] = []
+        if from_date is not None:
+            query += " AND substr(due_at, 1, 10) >= ?"
+            parameters.append(from_date.isoformat())
+        if not include_all_statuses:
+            query += " AND status = ?"
+            parameters.append(TodoStatus.pending)
+        with self.connection() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+            for row in rows:
+                action = "upsert" if row["status"] == TodoStatus.pending else "delete"
+                self._enqueue_calendar_sync(connection, int(row["id"]), action)
+        return len(rows)
 
     def add_message(self, session_id: str, role: str, content: str, keep: int) -> None:
         with self.connection() as connection:

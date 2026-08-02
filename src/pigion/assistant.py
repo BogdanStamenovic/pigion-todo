@@ -6,8 +6,14 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
+from .calendar import calendar_information
 from .config import Settings
-from .models import Priority, TodoCreate, TodoStatus, TodoUpdate
+from .models import (
+    Priority,
+    TodoCreate,
+    TodoStatus,
+    TodoUpdate,
+)
 from .store import Store, TodoNotFoundError
 
 
@@ -118,7 +124,8 @@ class TodoAssistant:
             if status:
                 payload["status"] = TodoStatus(status)
             try:
-                return self.store.update_todo(todo_id, TodoUpdate(**payload)).model_dump_json()
+                todo = self.store.update_todo(todo_id, TodoUpdate(**payload))
+                return todo.model_dump_json()
             except TodoNotFoundError as exc:
                 return json.dumps({"error": str(exc)})
 
@@ -132,6 +139,25 @@ class TodoAssistant:
                 return self.store.delete_todo(todo_id).model_dump_json()
             except TodoNotFoundError as exc:
                 return json.dumps({"error": str(exc)})
+
+        def check_date(
+            date: str = "",
+            offset_days: int = 0,
+            compare_to: str = "",
+        ) -> str:
+            """Check local dates and perform reliable calendar calculations.
+
+            Args:
+                date: ISO date (YYYY-MM-DD) to inspect, or empty for today's local date.
+                offset_days: Whole days to add to or subtract from date.
+                compare_to: Optional ISO date to compare with the resulting date.
+            """
+            return calendar_information(
+                self.settings.timezone,
+                date_value=date,
+                offset_days=offset_days,
+                compare_to=compare_to,
+            )
 
         history = self.store.session_history(session_id, self.settings.max_session_messages)
         now = datetime.now(ZoneInfo(self.settings.timezone))
@@ -148,12 +174,17 @@ class TodoAssistant:
                     "You are Pigion, a concise voice-first todo assistant. Use the provided "
                     "tools for every read or mutation; never claim a change without a "
                     "successful tool result. Resolve relative dates from the supplied local "
-                    "time. Ask a short clarifying question when a destructive request is "
-                    "ambiguous. If asked to explain a todo, expand it into practical steps "
+                    "time. Use check_date for calendar questions and calendar arithmetic, "
+                    "including when resolving relative todo deadlines. Ask a short clarifying "
+                    "question if a requested reminder has no specific start time. Timed todos "
+                    "are mirrored by the server to Google Calendar with alerts one hour before "
+                    "and at their start time. Ask a short clarifying question when a "
+                    "destructive request is ambiguous. If asked to explain a todo, expand it "
+                    "into practical steps "
                     "without changing it unless asked. Responses are spoken aloud: use plain "
                     "sentences and avoid markdown, URLs, tables, and long enumerations."
                 ),
-                tools=[list_todos, add_todo, update_todo, delete_todo],
+                tools=[list_todos, add_todo, update_todo, delete_todo, check_date],
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(
                     maximum_remote_calls=8
                 ),

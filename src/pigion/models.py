@@ -51,14 +51,33 @@ class VoiceRequest(BaseModel):
     client: str = Field(default="unknown", max_length=40)
 
 
+class CalendarEventAction(StrEnum):
+    upsert = "upsert"
+    delete = "delete"
+
+
+class CalendarEventInstruction(BaseModel):
+    action: CalendarEventAction
+    todo_id: int
+    title: str
+    description: str = ""
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+    timezone: str
+    notification_minutes_before: list[int] = Field(default_factory=lambda: [60, 0])
+
+
 class VoiceResponse(BaseModel):
     response: str
     session_id: str
     detected_language: str
     translated_text: str
+    calendar_events: list[CalendarEventInstruction] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):
     status: str
     database: str
     llm_configured: bool
+    google_calendar_configured: bool = False
+    calendar_sync_pending: int = 0

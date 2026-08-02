@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from pigion.api import create_app
 from pigion.config import Settings
+from pigion.models import VoiceResponse
 
 KEY = "test-key-that-is-long-enough"
 
@@ -47,3 +48,14 @@ def test_voice_requires_gemini_key(tmp_path):
             json={"text": "list my todos", "session_id": "test-session"},
         )
         assert response.status_code == 503
+
+
+def test_voice_response_keeps_calendar_events_optional_for_existing_clients():
+    response = VoiceResponse(
+        response="Done.",
+        session_id="test-session",
+        detected_language="English",
+        translated_text="Done.",
+    )
+
+    assert response.calendar_events == []

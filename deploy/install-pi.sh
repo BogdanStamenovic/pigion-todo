@@ -32,11 +32,19 @@ if [[ ! -f /etc/pigion.env ]]; then
     echo "PIGION_HOST=0.0.0.0"
     echo "PIGION_PORT=8787"
     echo "PIGION_TIMEZONE=Europe/Belgrade"
+    echo "PIGION_CALENDAR_EVENT_DURATION_MINUTES=30"
+    echo "PIGION_GOOGLE_CALENDAR_ENABLED=false"
+    echo "PIGION_GOOGLE_CALENDAR_ID=REPLACE_ME"
+    echo "PIGION_GOOGLE_CALENDAR_CREDENTIALS_FILE=/etc/pigion-google-calendar.json"
+    echo "PIGION_GOOGLE_CALENDAR_SYNC_SECONDS=60"
   } >> /etc/pigion.env
   echo "Created /etc/pigion.env. Add your Gemini API key before starting the service."
 fi
 
 systemctl daemon-reload
 systemctl enable pigion.service
+if revision=$(git rev-parse HEAD 2>/dev/null); then
+  printf '%s\n' "${revision}" > /var/lib/pigion/deployed-revision
+  chown pigion:pigion /var/lib/pigion/deployed-revision
+fi
 echo "Then run: sudo systemctl start pigion && sudo systemctl status pigion"
-

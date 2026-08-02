@@ -5,7 +5,7 @@ Pigion is a private, voice-first todo assistant designed to run on a Raspberry P
 ## What is included
 
 ```text
-iPhone (on-device Dictation + Speak Text) ─┐
+iPhone (Dictation + Google Calendar sync) ─┐
                                            ├─ Tailscale ─> Pi FastAPI server ─> SQLite
 Desktop (local Whisper + offline TTS) ─────┘                         │
                                                                     └─ Gemini API
@@ -17,7 +17,7 @@ Desktop (local Whisper + offline TTS) ─────┘                        
 - `deploy`: hardened systemd unit and Pi installer
 - `tests`: storage, authentication, CRUD, and failure-path coverage
 
-Supported assistant actions include adding, listing, editing, completing, cancelling, and deleting todos; interpreting relative deadlines; prioritizing the list; and explaining a todo as practical steps. Direct REST endpoints remain usable when Gemini is unavailable.
+Supported assistant actions include adding, listing, editing, completing, cancelling, and deleting todos; checking the current local date or the weekday of a date; calculating date offsets and differences; interpreting relative deadlines; synchronizing timed mutations to persistent Google Calendar events; prioritizing the list; and explaining a todo as practical steps. Direct REST endpoints remain usable when Gemini is unavailable.
 
 ## 1. Install on `pigion`
 
@@ -41,6 +41,22 @@ sudo systemctl start pigion
 sudo systemctl status pigion --no-pager
 curl http://127.0.0.1:8787/health
 ```
+
+### Safe remote updates
+
+Large commits declare their automatic modules and required user actions with the `!!!BEGIN UPDATE AUTO CHANGER!!!` commit-message format described in [deploy/UPDATE_COMMIT_FORMAT.md](deploy/UPDATE_COMMIT_FORMAT.md). On the remote server, update with:
+
+```bash
+cd /path/to/pigion-todo
+# Only needed once when upgrading a deployment that predates the updater:
+git pull --ff-only
+sudo bash deploy/update-pigion.sh --plan-only
+sudo bash deploy/update-pigion.sh
+```
+
+The updater fetches and fast-forwards to the configured upstream branch, backs up all persistent data plus `/etc/pigion.env` and any installed `.env`, deploys only recognized automatic modules, verifies that the service environment file did not change, restarts the service, and prints the remaining user actions. Backups are stored under `/var/backups/pigion/`. It never executes commit-message content or replaces the persistent database with repository content.
+
+Use `--target COMMIT_OR_TAG` to stop at a specific forward revision. Use `--replay-commit COMMIT_OR_TAG` to keep the currently installed revision and re-run only that commit's declared `REPROCESS:` jobs. Reprocessing supports whitelisted subflags such as `google-calendar --from=current-date --status=all`; see the update-format document for the complete contract.
 
 The service stores data in `/var/lib/pigion/pigion.db`. Back up that file while the service is stopped, or use SQLite's backup command.
 
@@ -89,7 +105,32 @@ Say “stop”, “quit”, “exit”, “goodbye”, or press Ctrl-C to leave 
 
 ## 3. iPhone / Siri
 
-Follow [iphone/SHORTCUT.md](iphone/SHORTCUT.md). The resulting Shortcut starts with **“Hey Siri, Todo”**, repeatedly dictates locally, posts only recognized text, and speaks each response until you say “stop” or cancel it.
+Follow [iphone/SHORTCUT.md](iphone/SHORTCUT.md). The resulting Shortcut starts with **“Hey Siri, Todo”**, repeatedly dictates locally, posts only recognized text, and speaks each response until you say “stop” or cancel it. The remote server mirrors timed todos to Google Calendar independently of the Shortcut.
+
+### Google Calendar mirror
+
+Pigion uses a service account so the remote server can synchronize without an interactive browser or a persistent iPhone process:
+
+1. In Google Cloud, create or choose a project, enable the **Google Calendar API**, create a service account, and download a JSON key.
+2. In Google Calendar, create or choose a Pigion calendar and share it with the service account's email address with permission to make changes to events.
+3. Copy the JSON key to the server and restrict it to root and the Pigion service group:
+
+   ```bash
+   sudo install -o root -g pigion -m 0640 service-account.json /etc/pigion-google-calendar.json
+   ```
+
+4. Find the calendar ID under the calendar's **Settings → Integrate calendar**, then add these settings to `/etc/pigion.env`:
+
+   ```text
+   PIGION_GOOGLE_CALENDAR_ENABLED=true
+   PIGION_GOOGLE_CALENDAR_ID=your-calendar-id
+   PIGION_GOOGLE_CALENDAR_CREDENTIALS_FILE=/etc/pigion-google-calendar.json
+   PIGION_GOOGLE_CALENDAR_SYNC_SECONDS=60
+   ```
+
+5. Restart Pigion. Install Google Calendar on the iPhone, sign in, make the shared calendar visible, and enable notifications.
+
+Each mutation is placed in a durable SQLite synchronization queue. The server creates deterministic Google events for pending, dated todos and deletes those events when the todo is completed, cancelled, deleted, made undated, or moved into the past. Each event explicitly requests popup notifications 60 minutes before and at its start. Failed Google requests remain queued and are retried.
 
 Apple documents that Dictation is processed on-device for many languages, but availability varies by language and region. If strict offline transcription matters, enable an on-device-supported Dictation language and verify it in airplane mode before relying on it.
 
@@ -131,7 +172,8 @@ Interactive API documentation is at `http://pigion:8787/docs`. Todo responses us
   "response": "Your urgent task is to buy coffee tomorrow morning.",
   "session_id": "curl-demo",
   "detected_language": "Serbian",
-  "translated_text": "What should I do first?"
+  "translated_text": "What should I do first?",
+  "calendar_events": []
 }
 ```
 
@@ -157,7 +199,8 @@ Never commit `.env`, `/etc/pigion.env`, desktop client config, API keys, or the 
 
 ## Design and safety notes
 
-- Gemini does not receive audio, the API secret, or arbitrary database access. It can call only four in-process todo functions.
+- Gemini does not receive audio, the API secret, or arbitrary database access. It can call only tightly scoped in-process todo and calendar functions.
+- Google Calendar is an eventually consistent secondary mirror for dated todos. SQLite remains authoritative; a durable queue and deterministic event IDs make retries and update-time reprocessing safe.
 - Destructive requests must resolve to a numeric todo ID; the prompt tells the assistant to clarify ambiguity.
 - Session history is capped and stored locally. Generate a new desktop session automatically or change the iPhone UUID to reset context.
 - SQLite WAL mode and a busy timeout make concurrent phone/desktop requests safe for this small single-user service.
