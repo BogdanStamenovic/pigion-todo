@@ -59,3 +59,23 @@ def test_voice_response_keeps_calendar_events_optional_for_existing_clients():
     )
 
     assert response.calendar_events == []
+
+
+def test_api_rejects_overlap_unless_explicitly_allowed(tmp_path):
+    headers = {"X-Pigion-Key": KEY}
+    payload = {
+        "title": "First",
+        "due_at": "2099-01-01T09:00:00+00:00",
+        "estimated_minutes": 60,
+    }
+    with TestClient(create_app(settings(tmp_path / "api.db"))) as client:
+        assert client.post("/api/v1/todos", headers=headers, json=payload).status_code == 201
+        blocked = client.post("/api/v1/todos", headers=headers, json={**payload, "title": "Second"})
+        allowed = client.post(
+            "/api/v1/todos",
+            headers=headers,
+            json={**payload, "title": "Second", "allow_overlap": True},
+        )
+
+    assert blocked.status_code == 409
+    assert allowed.status_code == 201

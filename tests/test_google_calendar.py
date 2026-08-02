@@ -54,7 +54,9 @@ def test_durable_queue_mirrors_mutations_and_survives_deleted_todos(tmp_path):
     store = Store(tmp_path / "calendar.db")
     store.initialize()
     pending = store.create_todo(TodoCreate(title="Future", due_at=make_todo().due_at))
-    removed = store.create_todo(TodoCreate(title="Remove", due_at=make_todo().due_at))
+    removed = store.create_todo(
+        TodoCreate(title="Remove", due_at=make_todo().due_at, allow_overlap=True)
+    )
     store.delete_todo(removed.id)
     fake = FakeCalendarClient()
     settings = Settings(
@@ -89,3 +91,18 @@ def test_reprocess_enqueues_current_and_future_records(tmp_path):
 
     assert queued == 1
     assert store.calendar_sync_items()[0]["todo_id"] == current.id
+
+
+def test_google_all_day_event_uses_exclusive_date_end():
+    client = object.__new__(GoogleCalendarClient)
+    client.timezone = "Europe/Belgrade"
+    client.duration_minutes = 30
+    todo = make_todo(due_at=datetime.fromisoformat("2099-08-03T00:00:00+02:00"))
+    todo.all_day = True
+    todo.estimated_minutes = 120
+
+    body = client.event_body(todo)
+
+    assert body["start"] == {"date": "2099-08-03"}
+    assert body["end"] == {"date": "2099-08-04"}
+    assert "Estimated time: 120 minutes" in body["description"]

@@ -17,12 +17,12 @@ from .models import (
     VoiceRequest,
     VoiceResponse,
 )
-from .store import Store, TodoNotFoundError
+from .store import SchedulingConflictError, Store, TodoNotFoundError
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved = settings or get_settings()
-    store = Store(resolved.database_path)
+    store = Store(resolved.database_path, resolved.calendar_event_duration_minutes)
     assistant = TodoAssistant(store, resolved)
     calendar_sync = GoogleCalendarSync(store, resolved)
 
@@ -83,7 +83,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dependencies=[Depends(authenticate)],
     )
     def create_todo(todo: TodoCreate) -> Todo:
-        created = store.create_todo(todo)
+        try:
+            created = store.create_todo(todo)
+        except SchedulingConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         calendar_sync.wake()
         return created
 
@@ -94,7 +97,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.patch("/api/v1/todos/{todo_id}", response_model=Todo, dependencies=[Depends(authenticate)])
     def update_todo(todo_id: int, update: TodoUpdate) -> Todo:
         todo_or_404(todo_id)
-        updated = store.update_todo(todo_id, update)
+        try:
+            updated = store.update_todo(todo_id, update)
+        except SchedulingConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         calendar_sync.wake()
         return updated
 

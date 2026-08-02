@@ -17,7 +17,7 @@ Desktop (local Whisper + offline TTS) ─────┘                        
 - `deploy`: hardened systemd unit and Pi installer
 - `tests`: storage, authentication, CRUD, and failure-path coverage
 
-Supported assistant actions include adding, listing, editing, completing, cancelling, and deleting todos; checking the current local date or the weekday of a date; calculating date offsets and differences; interpreting relative deadlines; synchronizing timed mutations to persistent Google Calendar events; prioritizing the list; and explaining a todo as practical steps. Direct REST endpoints remain usable when Gemini is unavailable.
+Supported assistant actions include adding, listing, editing, completing, cancelling, and deleting todos; checking the current local date or the weekday of a date; calculating date offsets and differences; interpreting relative deadlines; merging multiple todos into one scheduled block; explicitly allowing requested overlaps; synchronizing dated mutations to persistent Google Calendar events; prioritizing the list; and explaining a todo as practical steps. Before creating or merging a task, the assistant asks for the user's time estimate. A request without an explicitly stated clock time becomes an all-day task, using today when no date was stated. Direct REST endpoints remain usable when Gemini is unavailable.
 
 ## 1. Install on `pigion`
 
@@ -132,7 +132,7 @@ Pigion uses a service account so the remote server can synchronize without an in
 
 5. Restart Pigion. Install Google Calendar on the iPhone, sign in, make the shared calendar visible, and enable notifications.
 
-Each mutation is placed in a durable SQLite synchronization queue. The server creates deterministic Google events for pending, dated todos and deletes those events when the todo is completed, cancelled, deleted, made undated, or moved into the past. Each event explicitly requests popup notifications 60 minutes before and at its start. Failed Google requests remain queued and are retried.
+Each mutation is placed in a durable SQLite synchronization queue. The server creates deterministic Google events for pending, dated todos and deletes those events when the todo is completed, cancelled, deleted, made undated, or moved into the past. Date-only requests become date-only Google Calendar events. Timed events use the user's duration estimate and explicitly request popup notifications 60 minutes before and at their start. Failed Google requests remain queued and are retried.
 
 Apple documents that Dictation is processed on-device for many languages, but availability varies by language and region. If strict offline transcription matters, enable an on-device-supported Dictation language and verify it in airplane mode before relying on it.
 
@@ -159,7 +159,7 @@ All `/api/v1/*` routes require the `X-Pigion-Key` header. `/health` is intention
 # Create
 curl -X POST http://pigion:8787/api/v1/todos \
   -H "X-Pigion-Key: YOUR_KEY" -H "Content-Type: application/json" \
-  -d '{"title":"Buy coffee","priority":"high","due_at":"2026-08-03T09:00:00+02:00"}'
+  -d '{"title":"Buy coffee","priority":"high","due_at":"2026-08-03T09:00:00+02:00","estimated_minutes":30}'
 
 # Ask naturally
 curl -X POST http://pigion:8787/api/v1/voice \
@@ -202,6 +202,7 @@ Never commit `.env`, `/etc/pigion.env`, desktop client config, API keys, or the 
 ## Design and safety notes
 
 - Gemini does not receive audio, the API secret, or arbitrary database access. It can call only tightly scoped in-process todo and calendar functions.
+- Timed tasks reject collisions by default. The assistant can bypass that guard only after the user explicitly requests or confirms an overlap. All-day tasks do not block timed slots.
 - Google Calendar is an eventually consistent secondary mirror for dated todos. SQLite remains authoritative; a durable queue and deterministic event IDs make retries and update-time reprocessing safe.
 - Destructive requests must resolve to a numeric todo ID; the prompt tells the assistant to clarify ambiguity.
 - Session history is capped and stored locally. Generate a new desktop session automatically or change the iPhone UUID to reset context.

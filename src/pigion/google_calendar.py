@@ -50,13 +50,26 @@ class GoogleCalendarClient:
         if todo.due_at is None:
             raise ValueError("a Google Calendar event requires due_at")
         start = todo.due_at
-        end = start + timedelta(minutes=self.duration_minutes)
+        description = f"Pigion todo ID: {todo.id}"
+        if todo.estimated_minutes:
+            description += f"\nEstimated time: {todo.estimated_minutes} minutes"
+        if todo.description:
+            description += f"\n\n{todo.description}"
+        if todo.all_day:
+            event_start: dict[str, str] = {"date": start.date().isoformat()}
+            event_end: dict[str, str] = {"date": (start.date() + timedelta(days=1)).isoformat()}
+        else:
+            end = todo.end_at or start + timedelta(
+                minutes=todo.estimated_minutes or self.duration_minutes
+            )
+            event_start = {"dateTime": start.isoformat(), "timeZone": self.timezone}
+            event_end = {"dateTime": end.isoformat(), "timeZone": self.timezone}
         return {
             "id": self.event_id(todo.id),
             "summary": todo.title,
-            "description": f"Pigion todo ID: {todo.id}\n\n{todo.description}".strip(),
-            "start": {"dateTime": start.isoformat(), "timeZone": self.timezone},
-            "end": {"dateTime": end.isoformat(), "timeZone": self.timezone},
+            "description": description,
+            "start": event_start,
+            "end": event_end,
             "reminders": {
                 "useDefault": False,
                 "overrides": [

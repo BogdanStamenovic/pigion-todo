@@ -2,19 +2,27 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from .models import Todo, TodoCreate, TodoStatus, TodoUpdate
+from .models import Priority, Todo, TodoCreate, TodoStatus, TodoUpdate
 
 
 class TodoNotFoundError(LookupError):
     pass
 
 
+class SchedulingConflictError(ValueError):
+    def __init__(self, conflicting: list[Todo]) -> None:
+        self.conflicting = conflicting
+        ids = ", ".join(str(todo.id) for todo in conflicting)
+        super().__init__(f"Schedule overlaps pending todo(s): {ids}")
+
+
 class Store:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, default_duration_minutes: int = 30) -> None:
         self.path = path
+        self.default_duration_minutes = default_duration_minutes
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
@@ -39,6 +47,9 @@ class Store:
                     title TEXT NOT NULL,
                     description TEXT NOT NULL DEFAULT '',
                     due_at TEXT,
+                    end_at TEXT,
+                    all_day INTEGER NOT NULL DEFAULT 0,
+                    estimated_minutes INTEGER,
                     priority TEXT NOT NULL DEFAULT 'normal',
                     status TEXT NOT NULL DEFAULT 'pending',
                     created_at TEXT NOT NULL,
@@ -65,6 +76,15 @@ class Store:
                 );
                 """
             )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(todos)")}
+            if "end_at" not in columns:
+                connection.execute("ALTER TABLE todos ADD COLUMN end_at TEXT")
+            if "all_day" not in columns:
+                connection.execute(
+                    "ALTER TABLE todos ADD COLUMN all_day INTEGER NOT NULL DEFAULT 0"
+                )
+            if "estimated_minutes" not in columns:
+                connection.execute("ALTER TABLE todos ADD COLUMN estimated_minutes INTEGER")
 
     @staticmethod
     def _todo(row: sqlite3.Row) -> Todo:
@@ -73,11 +93,25 @@ class Store:
     def create_todo(self, todo: TodoCreate) -> Todo:
         now = datetime.now(UTC).isoformat()
         due_at = todo.due_at.isoformat() if todo.due_at else None
+        end_at = self._resolved_end(todo.due_at, todo.end_at, todo.all_day, todo.estimated_minutes)
+        if not todo.allow_overlap:
+            self._ensure_available(todo.due_at, end_at, todo.all_day)
         with self.connection() as connection:
             cursor = connection.execute(
-                """INSERT INTO todos(title, description, due_at, priority, status,
-                   created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)""",
-                (todo.title.strip(), todo.description.strip(), due_at, todo.priority, now, now),
+                """INSERT INTO todos(title, description, due_at, end_at, all_day,
+                   estimated_minutes, priority, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (
+                    todo.title.strip(),
+                    todo.description.strip(),
+                    due_at,
+                    end_at.isoformat() if end_at else None,
+                    int(todo.all_day),
+                    todo.estimated_minutes,
+                    todo.priority,
+                    now,
+                    now,
+                ),
             )
             row = connection.execute(
                 "SELECT * FROM todos WHERE id = ?", (cursor.lastrowid,)
@@ -113,8 +147,46 @@ class Store:
         existing = self.get_todo(todo_id)
         values = update.model_dump(exclude_unset=True)
         values.pop("clear_due_at", None)
+        values.pop("clear_end_at", None)
+        values.pop("allow_overlap", None)
         if update.clear_due_at:
             values["due_at"] = None
+            values["end_at"] = None
+            values["all_day"] = False
+        if update.clear_end_at:
+            values["end_at"] = None
+        prospective_due = values.get("due_at", existing.due_at)
+        prospective_all_day = bool(values.get("all_day", existing.all_day))
+        schedule_changed = bool({"due_at", "estimated_minutes", "all_day"}.intersection(values))
+        prospective_end = values.get(
+            "end_at", None if schedule_changed or update.clear_end_at else existing.end_at
+        )
+        if prospective_all_day:
+            prospective_end = None
+            values["end_at"] = None
+        elif prospective_due is not None:
+            prospective_end = self._resolved_end(
+                prospective_due,
+                prospective_end,
+                False,
+                values.get("estimated_minutes", existing.estimated_minutes),
+            )
+            values["end_at"] = prospective_end
+        if prospective_all_day and prospective_due is None:
+            raise ValueError("all-day todos require due_at")
+        if prospective_end is not None and (
+            prospective_due is None or prospective_end <= prospective_due
+        ):
+            raise ValueError("end_at must be later than due_at")
+        prospective_status = values.get("status", existing.status)
+        if (
+            prospective_status == TodoStatus.pending
+            and not update.allow_overlap
+            and not prospective_all_day
+        ):
+            self._ensure_available(
+                prospective_due, prospective_end, prospective_all_day, exclude_ids={todo_id}
+            )
         if not values:
             return existing
         now = datetime.now(UTC)
@@ -139,6 +211,105 @@ class Store:
                 else "delete"
             )
             self._enqueue_calendar_sync(connection, todo_id, action)
+        return self._todo(row)
+
+    def _resolved_end(
+        self,
+        due_at: datetime | None,
+        end_at: datetime | None,
+        all_day: bool,
+        estimated_minutes: int | None = None,
+    ) -> datetime | None:
+        if due_at is None or all_day:
+            return None
+        return end_at or due_at + timedelta(
+            minutes=estimated_minutes or self.default_duration_minutes
+        )
+
+    def _ensure_available(
+        self,
+        due_at: datetime | None,
+        end_at: datetime | None,
+        all_day: bool,
+        exclude_ids: set[int] | None = None,
+    ) -> None:
+        if due_at is None or all_day:
+            return
+        candidate_end = self._resolved_end(due_at, end_at, False)
+        candidate_start_comparable = self._comparable(due_at)
+        candidate_end_comparable = self._comparable(candidate_end)
+        conflicts = []
+        for todo in self.list_todos(status=TodoStatus.pending, limit=1000):
+            if todo.id in (exclude_ids or set()) or todo.due_at is None or todo.all_day:
+                continue
+            existing_end = self._resolved_end(
+                todo.due_at, todo.end_at, False, todo.estimated_minutes
+            )
+            if (
+                existing_end is not None
+                and candidate_start_comparable < self._comparable(existing_end)
+                and self._comparable(todo.due_at) < candidate_end_comparable
+            ):
+                conflicts.append(todo)
+        if conflicts:
+            raise SchedulingConflictError(conflicts)
+
+    @staticmethod
+    def _comparable(value: datetime) -> datetime:
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+    def merge_todos(
+        self,
+        todo_ids: list[int],
+        due_at: datetime,
+        end_at: datetime | None = None,
+        all_day: bool = False,
+        allow_overlap: bool = False,
+        title: str = "",
+        estimated_minutes: int | None = None,
+    ) -> Todo:
+        unique_ids = list(dict.fromkeys(todo_ids))
+        if len(unique_ids) < 2:
+            raise ValueError("merge_todos requires at least two different todo IDs")
+        todos = [self.get_todo(todo_id) for todo_id in unique_ids]
+        if any(todo.status != TodoStatus.pending for todo in todos):
+            raise ValueError("only pending todos can be merged")
+        merged_estimate = estimated_minutes or sum(
+            todo.estimated_minutes or self.default_duration_minutes for todo in todos
+        )
+        resolved_end = self._resolved_end(due_at, end_at, all_day, merged_estimate)
+        if not allow_overlap:
+            self._ensure_available(due_at, resolved_end, all_day, set(unique_ids))
+        priority_order = {Priority.low: 0, Priority.normal: 1, Priority.high: 2, Priority.urgent: 3}
+        merged_title = (title.strip() or " + ".join(todo.title for todo in todos))[:300]
+        merged_description = "\n\n".join(
+            f"{todo.title}: {todo.description}" if todo.description else todo.title
+            for todo in todos
+        )[:4000]
+        now = datetime.now(UTC).isoformat()
+        with self.connection() as connection:
+            cursor = connection.execute(
+                """INSERT INTO todos(title, description, due_at, end_at, all_day,
+                   estimated_minutes, priority, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (
+                    merged_title,
+                    merged_description,
+                    due_at.isoformat(),
+                    resolved_end.isoformat() if resolved_end else None,
+                    int(all_day),
+                    merged_estimate,
+                    max((todo.priority for todo in todos), key=priority_order.get),
+                    now,
+                    now,
+                ),
+            )
+            merged_id = int(cursor.lastrowid)
+            for todo_id in unique_ids:
+                connection.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+                self._enqueue_calendar_sync(connection, todo_id, "delete")
+            self._enqueue_calendar_sync(connection, merged_id, "upsert")
+            row = connection.execute("SELECT * FROM todos WHERE id = ?", (merged_id,)).fetchone()
         return self._todo(row)
 
     def delete_todo(self, todo_id: int) -> Todo:
